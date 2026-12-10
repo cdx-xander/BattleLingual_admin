@@ -1,0 +1,82 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function staffPath(uid) {
+      return /databases/$(database)/documents/staff_accounts/$(uid);
+    }
+
+    function hasStaffDoc() {
+      return isSignedIn() && exists(staffPath(request.auth.uid));
+    }
+
+    function staffData() {
+      return get(staffPath(request.auth.uid)).data;
+    }
+
+    function isAdmin() {
+      return hasStaffDoc()
+        && staffData().status == 'active'
+        && staffData().role == 'admin';
+    }
+
+    function isStaffOrAdmin() {
+      return hasStaffDoc()
+        && staffData().status == 'active'
+        && (staffData().role == 'admin' || staffData().role == 'staff');
+    }
+
+    // Staff registration requests, role approval, and status management.
+    // Note: The first administrator can bootstrap via Firebase Console OR if
+    // zero staff docs exist yet (when initializing portal setup).
+    match /staff_accounts/{uid} {
+      allow read: if isSignedIn() && (request.auth.uid == uid || isAdmin());
+      allow create: if isSignedIn() && request.auth.uid == uid && (
+        (request.resource.data.role == 'staff' && request.resource.data.status == 'pending')
+        || !exists(/databases/$(database)/documents/config/admin_initialized)
+      );
+      allow update, delete: if isAdmin();
+    }
+
+    match /config/admin_initialized {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() && !exists(/databases/$(database)/documents/config/admin_initialized);
+      allow update, delete: if isAdmin();
+    }
+
+    // Languages managed by staff/admin; players read available languages.
+    match /languages/{langId} {
+      allow read: if isSignedIn();
+      allow create, update, delete: if isStaffOrAdmin();
+    }
+
+    // One document per topic; players can only read published topics.
+    match /topics/{topicId} {
+      allow read: if isSignedIn()
+        && (resource.data.status == 'published' || isStaffOrAdmin());
+      allow create, update: if isStaffOrAdmin();
+      allow delete: if isAdmin();
+    }
+
+    // Immutable admin & staff activity audit logs.
+    match /audit_logs/{logId} {
+      allow read: if isStaffOrAdmin();
+      allow create: if isStaffOrAdmin();
+      allow update, delete: if false;
+    }
+
+    // Player backups, active device tracking, recent logs & security reports.
+    match /users/{uid} {
+      allow read: if isSignedIn() && (request.auth.uid == uid || isAdmin());
+      allow write: if isSignedIn() && request.auth.uid == uid;
+
+      match /security_reports/{reportId} {
+        allow create: if isSignedIn() && request.auth.uid == uid;
+        allow read: if isSignedIn() && (request.auth.uid == uid || isAdmin());
+      }
+    }
+  }
+}
