@@ -1,11 +1,11 @@
 {
-    "name": "battlelingual_admin",
-    "short_name": "battlelingual_admin",
+    "name": "BattleLingual Admin & Staff Portal",
+    "short_name": "BattleLingual Admin",
     "start_url": ".",
     "display": "standalone",
-    "background_color": "#0175C2",
-    "theme_color": "#0175C2",
-    "description": "A new Flutter project.",
+    "background_color": "#120D22",
+    "theme_color": "#F0BE4B",
+    "description": "BattleLingual Admin & Staff Portal for vocabulary curation, DeepL verification, and player logs.",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [

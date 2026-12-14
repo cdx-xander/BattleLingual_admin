@@ -1,11 +1,14 @@
+import 'dart:math';
+
 import 'package:battlelingual_admin/core/constants/app_colors.dart';
 import 'package:battlelingual_admin/core/utils/responsive_utils.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
-/// Builds an octagonal chamfered-corner path for custom painted frames.
+/// Builds a carved octagonal medieval plaque/shield path.
 Path buildChamferedPath(Size size, double cornerLength) {
-  final cut = cornerLength.clamp(0.0, size.shortestSide / 2);
+  final maxCut = max(3.0, size.shortestSide / 2);
+  final cut = cornerLength.clamp(3.0, maxCut).toDouble();
 
   return Path()
     ..moveTo(cut, 0)
@@ -19,7 +22,7 @@ Path buildChamferedPath(Size size, double cornerLength) {
     ..close();
 }
 
-/// Clips child widgets to the same octagonal chamfered shape as [AppPaintedPanel].
+/// Clips child widgets cleanly to the carved medieval plaque silhouette.
 class ChamferedClipper extends CustomClipper<Path> {
   final double cornerLength;
 
@@ -34,6 +37,9 @@ class ChamferedClipper extends CustomClipper<Path> {
   }
 }
 
+/// Carved octagonal medieval plaque matching the BattleLingual mobile game UI:
+/// royal twilight stone fill, outer iron outline, metallic bronze-gold bevel trim,
+/// subtle top torchlight highlight, and inner engraved groove.
 class AppPaintedPanel extends StatelessWidget {
   final Widget? child;
 
@@ -56,13 +62,13 @@ class AppPaintedPanel extends StatelessWidget {
     this.child,
     this.width,
     this.height,
-    this.borderWidth = 3.0,
-    this.cornerLength = 14.0,
+    this.borderWidth = 2.8,
+    this.cornerLength = 15.0,
     this.padding,
     this.backgroundColors,
     this.borderColors,
     this.shadowColor,
-    this.shadowBlur = 8.0,
+    this.shadowBlur = 10.0,
     this.shadowOffset = const Offset(0, 5),
     this.clipChild = false,
   });
@@ -70,7 +76,7 @@ class AppPaintedPanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     Widget content = Padding(
-      padding: padding ?? ResponsiveUtils.paddingAll(context, 10),
+      padding: padding ?? ResponsiveUtils.paddingAll(context, 12),
       child: child,
     );
 
@@ -100,7 +106,7 @@ class AppPaintedPanel extends StatelessWidget {
   }
 }
 
-/// Shared custom painter for octagonal chamfered game panels and buttons.
+/// Shared custom painter for carved octagonal BattleLingual panels and buttons.
 class ChamferedFramePainter extends CustomPainter {
   final double borderWidth;
   final double cornerLength;
@@ -109,6 +115,7 @@ class ChamferedFramePainter extends CustomPainter {
   final Color shadowColor;
   final double shadowBlur;
   final Offset shadowOffset;
+  final bool isHovered;
 
   const ChamferedFramePainter({
     required this.borderWidth,
@@ -116,49 +123,126 @@ class ChamferedFramePainter extends CustomPainter {
     this.backgroundColors = AppColors.paintedBackgroundColor,
     this.borderColors = AppColors.paintedBorderColor,
     this.shadowColor = AppColors.buttonShadow,
-    this.shadowBlur = 8.0,
+    this.shadowBlur = 10.0,
     this.shadowOffset = const Offset(0, 5),
+    this.isHovered = false,
   });
 
   @override
   void paint(Canvas canvas, Size size) {
+    if (size.isEmpty) return;
+
     final rect = Offset.zero & size;
-    final path = buildChamferedPath(size, cornerLength);
+    final maxCut = max(3.0, size.shortestSide / 2);
+    final cut = cornerLength.clamp(3.0, maxCut).toDouble();
+    final path = buildChamferedPath(size, cut);
 
-    // Shadow / optional outer glow
-    final shadowPaint = Paint()
-      ..color = shadowColor
-      ..maskFilter = MaskFilter.blur(
-        BlurStyle.normal,
-        shadowBlur,
-      );
+    // Ambient drop shadow grounding the carved plaque
+    if (shadowBlur > 0 || shadowOffset != Offset.zero) {
+      final shadowPaint = Paint()
+        ..color = shadowColor
+        ..maskFilter = MaskFilter.blur(
+          BlurStyle.normal,
+          shadowBlur.clamp(2.0, 14.0),
+        );
+      canvas.drawPath(path.shift(shadowOffset * 0.75), shadowPaint);
+    }
 
+    // Rich royal twilight sapphire/stone gradient fill
+    final safeBg = backgroundColors.length >= 2
+        ? backgroundColors
+        : [
+            backgroundColors.firstOrNull ?? AppColors.buttonBlueLight,
+            backgroundColors.firstOrNull ?? AppColors.buttonBlueDark,
+          ];
     canvas.drawPath(
-      path.shift(shadowOffset),
-      shadowPaint,
+      path,
+      Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: safeBg
+              .map((c) => c.withValues(alpha: c.a == 1.0 ? 0.96 : c.a))
+              .toList(),
+        ).createShader(rect),
     );
 
-    // Background gradient
-    final bgPaint = Paint()
-      ..shader = LinearGradient(
-        begin: Alignment.topCenter,
-        end: Alignment.bottomCenter,
-        colors: backgroundColors,
-      ).createShader(rect);
+    // Subtle warm top highlight & hover sheen inside the plaque
+    if (size.width > 12 && size.height > 12) {
+      canvas.save();
+      canvas.clipPath(path);
+      if (isHovered) {
+        canvas.drawRect(
+          rect,
+          Paint()..color = AppColors.buttonGoldLight.withValues(alpha: 0.09),
+        );
+      }
+      canvas.drawRect(
+        Rect.fromLTWH(0, 0, size.width, min(16.0, size.height * 0.25)),
+        Paint()
+          ..shader = LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [
+              Colors.white.withValues(alpha: isHovered ? 0.16 : 0.11),
+              Colors.transparent,
+            ],
+          ).createShader(rect),
+      );
+      canvas.restore();
+    }
 
-    canvas.drawPath(path, bgPaint);
+    final frameStroke = borderWidth.clamp(1.2, 4.0).toDouble();
 
-    // Metallic border
-    final borderPaint = Paint()
-      ..shader = LinearGradient(
-        begin: Alignment.topLeft,
-        end: Alignment.bottomRight,
-        colors: borderColors,
-      ).createShader(rect)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = borderWidth;
+    // Crisp outer iron outline so the bronze-gold trim pops cleanly
+    canvas.drawPath(
+      path,
+      Paint()
+        ..color = const Color(0xFF07050E).withValues(alpha: 0.88)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = frameStroke + 1.5,
+    );
 
-    canvas.drawPath(path, borderPaint);
+    // Metallic bronze-gold beveled border
+    final safeBorder = borderColors.length >= 2
+        ? borderColors
+        : [
+            borderColors.firstOrNull ?? AppColors.buttonGoldMid,
+            borderColors.firstOrNull ?? AppColors.buttonGoldDark,
+          ];
+    canvas.drawPath(
+      path,
+      Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: safeBorder,
+        ).createShader(rect)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = frameStroke,
+    );
+
+    // Delicate inner engraved line on medium/large plaques
+    if (size.shortestSide >= 38 && cut >= 6) {
+      final inset = frameStroke + 1.8;
+      final innerSize = Size(
+        max(4.0, size.width - inset * 2),
+        max(4.0, size.height - inset * 2),
+      );
+      final innerPath = buildChamferedPath(
+        innerSize,
+        max(2.0, cut - inset * 0.6),
+      ).shift(Offset(inset, inset));
+      canvas.drawPath(
+        innerPath,
+        Paint()
+          ..color = AppColors.buttonGoldLight.withValues(
+            alpha: isHovered ? 0.26 : 0.18,
+          )
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 0.9,
+      );
+    }
   }
 
   @override
@@ -168,6 +252,7 @@ class ChamferedFramePainter extends CustomPainter {
         shadowColor != oldDelegate.shadowColor ||
         shadowBlur != oldDelegate.shadowBlur ||
         shadowOffset != oldDelegate.shadowOffset ||
+        isHovered != oldDelegate.isHovered ||
         !listEquals(backgroundColors, oldDelegate.backgroundColors) ||
         !listEquals(borderColors, oldDelegate.borderColors);
   }

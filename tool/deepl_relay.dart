@@ -5,23 +5,23 @@ import 'dart:io';
 /// computer (Section 2.5 & 3.5: keeps `DEEPL_API_KEY` out of Firebase Hosting JS).
 ///
 /// Usage:
-///   set DEEPL_API_KEY=your-deepl-free-key:fx
+///   $env:DEEPL_API_KEY = "your-deepl-free-key:fx"
 ///   dart run tool/deepl_relay.dart
 Future<void> main() async {
-  final apiKey = (Platform.environment['DEEPL_API_KEY'] ?? '').trim();
+  final envKey = (Platform.environment['DEEPL_API_KEY'] ?? '').trim();
   final port = int.tryParse(Platform.environment['PORT'] ?? '8787') ?? 8787;
 
   final server = await HttpServer.bind(InternetAddress.loopbackIPv4, port);
   stdout.writeln(
     'BattleLingual DeepL Relay listening on http://127.0.0.1:$port '
-    '(Key configured: ${apiKey.isNotEmpty})',
+    '(Key configured: ${envKey.isNotEmpty})',
   );
 
   await for (final req in server) {
     req.response.headers
       ..set('Access-Control-Allow-Origin', '*')
       ..set('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
-      ..set('Access-Control-Allow-Headers', 'Content-Type')
+      ..set('Access-Control-Allow-Headers', 'Content-Type, Authorization')
       ..set('Content-Type', 'application/json; charset=utf-8');
 
     if (req.method == 'OPTIONS') {
@@ -33,8 +33,8 @@ Future<void> main() async {
     if (req.method == 'GET' && req.uri.path == '/status') {
       req.response.write(jsonEncode({
         'ok': true,
-        'configured': apiKey.isNotEmpty,
-        'tier': (apiKey.isEmpty || apiKey.endsWith(':fx')) ? 'free' : 'pro',
+        'configured': envKey.isNotEmpty,
+        'tier': (envKey.isEmpty || envKey.endsWith(':fx')) ? 'free' : 'pro',
       }));
       await req.response.close();
       continue;
@@ -50,8 +50,16 @@ Future<void> main() async {
     try {
       final raw = await utf8.decoder.bind(req).join();
       final body = jsonDecode(raw) as Map<String, dynamic>;
-      final activeKey =
-          apiKey.isNotEmpty ? apiKey : ((body['localKey'] as String?) ?? '').trim();
+
+      // Accept DEEPL_API_KEY from env, or optional DeepL-Auth-Key header / localKey field.
+      final authHeader = req.headers.value('authorization') ?? '';
+      final headerKey = authHeader.startsWith('DeepL-Auth-Key ')
+          ? authHeader.substring('DeepL-Auth-Key '.length).trim()
+          : '';
+      final bodyKey = ((body['localKey'] as String?) ?? '').trim();
+      final activeKey = envKey.isNotEmpty
+          ? envKey
+          : (headerKey.isNotEmpty ? headerKey : bodyKey);
 
       if (activeKey.isEmpty) {
         req.response.statusCode = HttpStatus.serviceUnavailable;
@@ -63,23 +71,39 @@ Future<void> main() async {
         continue;
       }
 
-      final word = ((body['word'] as String?) ?? '').trim();
-      final example = ((body['example'] as String?) ?? '').trim();
-      final sourceLang =
-          ((body['sourceLang'] as String?) ?? 'EN').trim().toUpperCase();
-      final targetLang =
-          ((body['targetLang'] as String?) ?? 'ES').trim().toUpperCase();
+      // Support DeepLService's `{"text": [...], "source_lang", "target_lang"}`
+      // as well as `{word, example, sourceLang, targetLang}`.
+      final rawTexts = body['text'];
+      final List<String> texts;
+      if (rawTexts is List) {
+        texts = rawTexts
+            .map((e) => e.toString().trim())
+            .where((s) => s.isNotEmpty)
+            .toList();
+      } else {
+        final word = ((body['word'] as String?) ?? '').trim();
+        final example = ((body['example'] as String?) ?? '').trim();
+        texts = [
+          if (word.isNotEmpty) word,
+          if (example.isNotEmpty) example,
+        ];
+      }
 
-      final texts = <String>[
-        if (word.isNotEmpty) word,
-        if (example.isNotEmpty) example,
-      ];
       if (texts.isEmpty) {
         req.response.statusCode = HttpStatus.badRequest;
         req.response.write(jsonEncode({'ok': false, 'error': 'No text provided'}));
         await req.response.close();
         continue;
       }
+
+      final sourceLang = ((body['source_lang'] ?? body['sourceLang'] ?? 'EN')
+              .toString())
+          .trim()
+          .toUpperCase();
+      final targetLang = ((body['target_lang'] ?? body['targetLang'] ?? 'ES')
+              .toString())
+          .trim()
+          .toUpperCase();
 
       final endpoint = Uri.parse(
         activeKey.endsWith(':fx')
@@ -112,16 +136,13 @@ Future<void> main() async {
 
       final decoded = jsonDecode(outBody) as Map<String, dynamic>;
       final translations = (decoded['translations'] as List).cast<Map>();
-      int idx = 0;
-      final translatedWord =
-          word.isNotEmpty ? (translations[idx++]['text'] as String? ?? '') : '';
-      final translatedExample =
-          example.isNotEmpty ? (translations[idx++]['text'] as String? ?? '') : '';
-
       req.response.write(jsonEncode({
         'ok': true,
-        'wordTranslation': translatedWord,
-        'exampleTranslation': translatedExample,
+        'translations': translations,
+        if (translations.isNotEmpty)
+          'wordTranslation': translations[0]['text'] as String? ?? '',
+        if (translations.length > 1)
+          'exampleTranslation': translations[1]['text'] as String? ?? '',
       }));
       await req.response.close();
     } catch (e) {

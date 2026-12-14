@@ -250,6 +250,7 @@ class TopicPack {
   final String language;
   final String label;
   final String spanishTitle;
+  final String iconImage;
   final int version;
   final String status; // 'draft' | 'published'
   final DateTime updatedAt;
@@ -261,6 +262,7 @@ class TopicPack {
     this.language = 'es',
     required this.label,
     required this.spanishTitle,
+    this.iconImage = '',
     this.version = 1,
     this.status = 'draft',
     required this.updatedAt,
@@ -318,6 +320,7 @@ class TopicPack {
     String? language,
     String? label,
     String? spanishTitle,
+    String? iconImage,
     int? version,
     String? status,
     DateTime? updatedAt,
@@ -329,6 +332,7 @@ class TopicPack {
       language: language ?? this.language,
       label: label ?? this.label,
       spanishTitle: spanishTitle ?? this.spanishTitle,
+      iconImage: iconImage ?? this.iconImage,
       version: version ?? this.version,
       status: status ?? this.status,
       updatedAt: updatedAt ?? this.updatedAt,
@@ -342,6 +346,7 @@ class TopicPack {
         'language': language,
         'label': label.trim(),
         'spanishTitle': spanishTitle.trim(),
+        'iconImage': iconImage.trim(),
         'version': version,
         'status': status,
         'updatedAt': updatedAt.toIso8601String(),
@@ -360,6 +365,7 @@ class TopicPack {
       language: (map['language'] as String?) ?? 'es',
       label: (map['label'] as String?) ?? fallbackId ?? 'Untitled Topic',
       spanishTitle: (map['spanishTitle'] as String?) ?? '',
+      iconImage: (map['iconImage'] as String?) ?? '',
       version: _parseInt(map['version'], 1),
       status: (map['status'] as String?) ?? 'draft',
       updatedAt: _parseTimestamp(map['updatedAt']) ?? DateTime.now().toUtc(),

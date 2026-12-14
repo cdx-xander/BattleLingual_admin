@@ -294,6 +294,87 @@ void main() {
     expect(backend.topics['nature']!.status, 'published');
     expect(backend.topics['nature']!.version, 2);
     expect(backend.audits.any((a) => a.action == 'TOPIC_PUBLISHED'), isTrue);
+
+    // 4. Bulk JSON import validates missing fields, skips duplicates, fills DeepL, and bumps live version.
+    final badJsonRes = await service.importWordsJsonToTopic(
+      topicId: 'nature',
+      rawJson: '{"broken": ',
+    );
+    expect(badJsonRes.success, isFalse);
+
+    final incompleteApproveRes = await service.importWordsJsonToTopic(
+      topicId: 'nature',
+      rawJson: jsonEncode([
+        {
+          'english': 'Forest',
+          'exampleEnglish': 'The forest glows at dawn.',
+          'phonetic': 'BOHS-keh',
+          'partOfSpeech': 'Noun',
+        },
+      ]),
+      approveAll: true,
+    );
+    expect(incompleteApproveRes.success, isFalse);
+
+    final batchDeepL = await service.translateMissingJsonWordsWithDeepL(
+      topicId: 'nature',
+      rawJson: jsonEncode([
+        {
+          'english': 'Forest',
+          'exampleEnglish': 'The forest glows at dawn.',
+          'phonetic': 'BOHS-keh',
+          'partOfSpeech': 'Noun',
+        },
+        // Duplicate English word already present in nature should be skipped cleanly.
+        {
+          'english': 'Word1',
+          'exampleEnglish': 'English sample sentence 1.',
+          'spanish': 'Palabra1',
+          'exampleSpanish': 'Oración de ejemplo 1.',
+          'phonetic': 'pah-LAH-1',
+          'partOfSpeech': 'Noun',
+        },
+      ]),
+    );
+    expect(batchDeepL.success, isTrue);
+
+    final importOk = await service.importWordsJsonToTopic(
+      topicId: 'nature',
+      rawJson: batchDeepL.formattedJson,
+      approveAll: true,
+    );
+    expect(importOk.success, isTrue, reason: importOk.message);
+    expect(backend.topics['nature']!.words.any((w) => w.english == 'Forest'), isTrue);
+    expect(backend.topics['nature']!.version, 3);
+    expect(
+      backend.audits.any((a) => a.action == 'WORDS_JSON_IMPORTED'),
+      isTrue,
+    );
+
+    // 5. Topic iconImage validation and updateTopicDetails bumps live version.
+    final badImgRes = await service.updateTopicDetails(
+      topicId: 'nature',
+      label: 'Nature',
+      spanishTitle: 'Naturaleza',
+      iconImage: 'not-a-valid-image',
+    );
+    expect(badImgRes.success, isFalse);
+
+    const tinyPngDataUri =
+        'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+    final okImgRes = await service.updateTopicDetails(
+      topicId: 'nature',
+      label: 'Nature',
+      spanishTitle: 'Naturaleza',
+      iconImage: tinyPngDataUri,
+    );
+    expect(okImgRes.success, isTrue, reason: okImgRes.message);
+    expect(backend.topics['nature']!.iconImage, tinyPngDataUri);
+    expect(backend.topics['nature']!.version, 4);
+    expect(
+      backend.audits.any((a) => a.action == 'TOPIC_UPDATED'),
+      isTrue,
+    );
   });
 
   testWidgets('Admin dashboard renders BattleLingual UI and player backup/restore/device logs', (tester) async {
@@ -363,6 +444,34 @@ void main() {
       ],
     );
 
+    // Seed starter topics on auth vs dashboard -> verify game_logo.png & game backdrops render.
+    final unauthService = AdminPortalService.forTesting(
+      backend: _FakeAdminBackend(),
+      deepl: const DeepLService(),
+    );
+    addTearDown(unauthService.dispose);
+    await unauthService.initialize();
+    await tester.pumpWidget(BattleLingualAdminApp(service: unauthService));
+    await tester.pumpAndSettle();
+    expect(
+      find.byWidgetPredicate(
+        (w) =>
+            w is Image &&
+            w.image is AssetImage &&
+            (w.image as AssetImage).assetName == 'assets/game_logo.png',
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.byWidgetPredicate(
+        (w) =>
+            w is Image &&
+            w.image is AssetImage &&
+            (w.image as AssetImage).assetName == 'assets/splash.png',
+      ),
+      findsOneWidget,
+    );
+
     final service = AdminPortalService.forTesting(
       backend: backend,
       deepl: const DeepLService(),
@@ -372,11 +481,20 @@ void main() {
     await tester.pumpWidget(BattleLingualAdminApp(service: service));
     await tester.pumpAndSettle();
 
-    expect(find.textContaining('BattleLingual Portal'), findsOneWidget);
+    expect(
+      find.byWidgetPredicate(
+        (w) =>
+            w is Image &&
+            w.image is AssetImage &&
+            (w.image as AssetImage).assetName == 'assets/game_logo.png',
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('BattleLingual'), findsOneWidget);
     expect(find.text('Seed Starter Spanish Topics'), findsOneWidget);
 
-    // Navigate to Staff & Roles tab (shows pending badge & Elena request)
-    await tester.tap(find.text('Staff (1)'));
+    // Navigate to Staff & Roles screen (shows pending badge & Elena request)
+    await tester.tap(find.text('Staff & Roles'));
     await tester.pumpAndSettle();
     expect(find.text('Elena'), findsNWidgets(2));
     expect(find.text('Accept as Staff'), findsOneWidget);
@@ -384,16 +502,97 @@ void main() {
     await tester.pumpAndSettle();
     expect(backend.staff['uid_pending']!.isActive, isTrue);
 
-    // Navigate to Player Logs tab (shows Xander & backup/device_transfer logs)
+    // Navigate to Player Logs directory screen, then drill down into Xander's PlayerDetailScreen
     await tester.tap(find.text('Player Logs'));
     await tester.pumpAndSettle();
-    expect(find.textContaining('Xander — Account Logs'), findsOneWidget);
+    expect(find.text('Players & Sync Monitor'), findsOneWidget);
+    await tester.tap(find.text('Xander'));
+    await tester.pumpAndSettle();
+    expect(find.text('Xander — Account Logs'), findsOneWidget);
     expect(find.text('Resumed Play on This Device'), findsOneWidget);
     expect(find.text('Cloud Backup Completed'), findsOneWidget);
 
-    // Navigate to Words & DeepL tab
-    await tester.tap(find.text('Words & DeepL'));
+    // Navigate to Topics & Words screen, seed starter topics, open Animals topic -> TopicWordsScreen
+    await tester.tap(find.text('Topics & Words'));
     await tester.pumpAndSettle();
     expect(find.text('Seed 7 Spanish Topics'), findsOneWidget);
+    await tester.tap(find.text('Seed 7 Spanish Topics'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Animals'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Animals (Animales)'), findsOneWidget);
+
+    // Open Topic Icon / Title dialog and attach a small icon image
+    await tester.tap(find.byKey(const ValueKey('edit_topic_details_btn')));
+    await tester.pumpAndSettle();
+    expect(find.text('Edit Topic & Icon Image'), findsOneWidget);
+    await tester.enterText(
+      find.byKey(const ValueKey('topic_image_url_input')),
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+    );
+    await tester.tap(find.byKey(const ValueKey('topic_form_submit_btn')));
+    await tester.pumpAndSettle();
+    expect(backend.topics['animals']!.iconImage, startsWith('data:image/png;base64,'));
+
+    // Open Add Word screen, test DeepL Settings sub-route preserves state, and navigate back
+    await tester.tap(find.byKey(const ValueKey('add_word_btn')));
+    await tester.pumpAndSettle();
+    expect(find.text('Add Word to Animals'), findsOneWidget);
+    await tester.enterText(
+      find.widgetWithText(TextField, 'English Word *'),
+      'Butterfly',
+    );
+    await tester.tap(find.byKey(const ValueKey('word_editor_deepl_settings_btn')));
+    await tester.pumpAndSettle();
+    expect(find.text('DeepL Relay Settings'), findsOneWidget);
+    await tester.tap(find.text('Back'));
+    await tester.pumpAndSettle();
+    expect(find.text('Add Word to Animals'), findsOneWidget);
+    expect(find.text('Butterfly'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+
+    // Open dedicated JSON Import screen & import sample JSON
+    await tester.tap(find.byKey(const ValueKey('import_json_btn')));
+    await tester.pumpAndSettle();
+    expect(find.text('Bulk Import JSON — Animals'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('load_sample_json_btn')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('json_import_approve_btn')));
+    await tester.pumpAndSettle();
+
+    await tester.scrollUntilVisible(
+      find.textContaining('Montaña'),
+      220,
+      scrollable: find.descendant(
+        of: find.byKey(const ValueKey('curriculum_word_list')),
+        matching: find.byType(Scrollable),
+      ),
+    );
+    expect(find.textContaining('Montaña'), findsOneWidget);
+
+    // Verify tablet & mobile narrow responsive layouts have zero RenderFlex overflows across separate screens.
+    tester.view.physicalSize = const Size(760, 780);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.menu_rounded));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Audit Trail'));
+    await tester.pumpAndSettle();
+    expect(find.text('Immutable history of Administrator and Staff actions across the portal.'), findsOneWidget);
+
+    await tester.tap(find.byIcon(Icons.menu_rounded));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('JSON Export'));
+    await tester.pumpAndSettle();
+    expect(find.text('Copy JSON'), findsOneWidget);
+
+    tester.view.physicalSize = const Size(390, 844);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.menu_rounded));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('DeepL Settings'));
+    await tester.pumpAndSettle();
+    expect(find.text('DeepL Relay Endpoint URL'), findsOneWidget);
   });
 }

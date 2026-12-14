@@ -30,6 +30,23 @@ class AdminActionResult {
   });
 }
 
+class JsonWordImportPreview {
+  final List<CuratedWord> validWords;
+  final List<String> skippedDuplicates;
+  final List<String> errors;
+  final String? parseError;
+
+  const JsonWordImportPreview({
+    this.validWords = const [],
+    this.skippedDuplicates = const [],
+    this.errors = const [],
+    this.parseError,
+  });
+
+  bool get hasErrors => parseError != null || errors.isNotEmpty;
+  bool get canImport => !hasErrors && validWords.isNotEmpty;
+}
+
 abstract class AdminBackend {
   AdminAuthUser? get currentAuthUser;
   Stream<AdminAuthUser?> authStateChanges();
@@ -735,6 +752,7 @@ class AdminPortalService extends ChangeNotifier {
     required String id,
     required String label,
     required String spanishTitle,
+    String iconImage = '',
     String language = 'es',
   }) async {
     if (!isApprovedStaffOrAdmin) {
@@ -755,6 +773,11 @@ class AdminPortalService extends ChangeNotifier {
         message: 'Topic ID, English label, and Spanish title are required.',
       );
     }
+    final cleanImage = iconImage.trim();
+    final imageErr = _validateTopicImage(cleanImage);
+    if (imageErr != null) {
+      return AdminActionResult(success: false, message: imageErr);
+    }
     if (_topics.any((t) => t.id == slug)) {
       return AdminActionResult(
         success: false,
@@ -766,6 +789,7 @@ class AdminPortalService extends ChangeNotifier {
       language: language,
       label: label.trim(),
       spanishTitle: spanishTitle.trim(),
+      iconImage: cleanImage,
       version: 1,
       status: 'draft',
       updatedAt: DateTime.now().toUtc(),
@@ -781,6 +805,81 @@ class AdminPortalService extends ChangeNotifier {
       success: true,
       message: 'Topic "${topic.label}" created as draft.',
     );
+  }
+
+  /// Updates an existing topic's title and/or small icon image, bumping live version if published.
+  Future<AdminActionResult> updateTopicDetails({
+    required String topicId,
+    required String label,
+    required String spanishTitle,
+    required String iconImage,
+  }) async {
+    if (!isApprovedStaffOrAdmin) {
+      return const AdminActionResult(
+        success: false,
+        message: 'Only approved staff or admins can update topics.',
+      );
+    }
+    recordActivity();
+    final topic = _topics.where((t) => t.id == topicId).firstOrNull;
+    if (topic == null) {
+      return const AdminActionResult(success: false, message: 'Topic not found.');
+    }
+    final cleanLabel = label.trim();
+    final cleanSpanish = spanishTitle.trim();
+    if (cleanLabel.isEmpty || cleanSpanish.isEmpty) {
+      return const AdminActionResult(
+        success: false,
+        message: 'English title and Spanish title are required.',
+      );
+    }
+    final cleanImage = iconImage.trim();
+    final imageErr = _validateTopicImage(cleanImage);
+    if (imageErr != null) {
+      return AdminActionResult(success: false, message: imageErr);
+    }
+
+    final nextVersion = topic.isPublished ? topic.version + 1 : topic.version;
+    final updated = topic.copyWith(
+      label: cleanLabel,
+      spanishTitle: cleanSpanish,
+      iconImage: cleanImage,
+      version: nextVersion,
+      updatedAt: DateTime.now().toUtc(),
+      updatedBy: _currentStaff!.email,
+    );
+    await _backend.upsertTopic(updated);
+    await _log(
+      action: 'TOPIC_UPDATED',
+      details:
+          'Updated "${updated.label}" ($topicId)${cleanImage.isNotEmpty ? ' with topic icon image' : ''}.',
+    );
+    return AdminActionResult(
+      success: true,
+      message: topic.isPublished
+          ? 'Updated "${updated.label}" and pushed live (v$nextVersion).'
+          : 'Updated "${updated.label}".',
+    );
+  }
+
+  String? _validateTopicImage(String value) {
+    if (value.isEmpty) return null;
+    if (value.length > 220000) {
+      return 'Topic icon image is too large. Please upload a smaller image (under ~150 KB).';
+    }
+    final lower = value.toLowerCase();
+    if (lower.startsWith('https://') ||
+        lower.startsWith('http://') ||
+        lower.startsWith('data:image/')) {
+      return null;
+    }
+    // Also permit raw base64 encoded image payloads.
+    try {
+      base64Decode(value);
+      return null;
+    } catch (_) {
+      return 'Topic icon image must be an uploaded image, data:image/... URI, or http(s) URL.';
+    }
   }
 
   Future<DeepLTranslationResult> translateWithDeepL({
@@ -1068,6 +1167,324 @@ class AdminPortalService extends ChangeNotifier {
       'languages': _languages.map((l) => l.toMap()).toList(),
       'topics': _topics.map((t) => t.toMap()).toList(),
     });
+  }
+
+  /// Validates bulk JSON words for [topicId] without mutating Firestore state.
+  ///
+  /// Accepts either a JSON array of word objects, a single topic object with a
+  /// `"words"` array, or a `{ "topics": [...] }` export bundle matching [topicId].
+  JsonWordImportPreview previewWordsJsonImport({
+    required String topicId,
+    required String rawJson,
+    bool approveAll = false,
+  }) {
+    final topic = _topics.where((t) => t.id == topicId).firstOrNull;
+    if (topic == null) {
+      return const JsonWordImportPreview(parseError: 'Topic not found.');
+    }
+    final trimmed = rawJson.trim();
+    if (trimmed.isEmpty) {
+      return const JsonWordImportPreview(
+        parseError: 'Paste JSON word entries or load the sample template first.',
+      );
+    }
+
+    dynamic decoded;
+    try {
+      decoded = jsonDecode(trimmed);
+    } catch (e) {
+      return JsonWordImportPreview(parseError: 'Invalid JSON syntax: $e');
+    }
+
+    final rawListResult = _extractRawWordList(decoded, topicId: topicId);
+    if (rawListResult.error != null) {
+      return JsonWordImportPreview(parseError: rawListResult.error);
+    }
+    final rawWords = rawListResult.words!;
+    if (rawWords.isEmpty) {
+      return const JsonWordImportPreview(
+        parseError: 'JSON word list is empty.',
+      );
+    }
+
+    final existingEn = topic.words
+        .map((w) => w.english.trim().toLowerCase())
+        .where((s) => s.isNotEmpty)
+        .toSet();
+    final existingEs = topic.words
+        .map((w) => w.spanish.trim().toLowerCase())
+        .where((s) => s.isNotEmpty)
+        .toSet();
+
+    final validWords = <CuratedWord>[];
+    final skippedDuplicates = <String>[];
+    final errors = <String>[];
+    final stamp = DateTime.now().millisecondsSinceEpoch;
+
+    for (int i = 0; i < rawWords.length; i++) {
+      final entry = rawWords[i];
+      if (entry is! Map) {
+        errors.add('Item #${i + 1}: expected a JSON object.');
+        continue;
+      }
+      final map = entry.cast<String, dynamic>();
+      final english = (map['english'] as String? ?? '').trim();
+      final exampleEnglish = (map['exampleEnglish'] as String? ?? '').trim();
+      final spanish = (map['spanish'] as String? ?? '').trim();
+      final exampleSpanish = (map['exampleSpanish'] as String? ?? '').trim();
+      final phonetic = (map['phonetic'] as String? ?? '').trim();
+      final partOfSpeech =
+          (map['partOfSpeech'] as String? ?? 'Noun').trim().isEmpty
+              ? 'Noun'
+              : (map['partOfSpeech'] as String).trim();
+      final deeplVerified = (map['deeplVerified'] as bool?) ?? false;
+
+      if (english.isEmpty) {
+        errors.add('Item #${i + 1}: "english" is required.');
+        continue;
+      }
+      if (exampleEnglish.isEmpty) {
+        errors.add('Item #${i + 1} ($english): "exampleEnglish" is required.');
+        continue;
+      }
+
+      final word = CuratedWord(
+        id: '${topic.id}_json_${stamp}_$i',
+        english: english,
+        exampleEnglish: exampleEnglish,
+        spanish: spanish,
+        exampleSpanish: exampleSpanish,
+        phonetic: phonetic,
+        partOfSpeech: partOfSpeech,
+        deeplVerified: deeplVerified,
+        status: approveAll ? 'approved' : 'draft',
+      );
+
+      if (approveAll) {
+        final valErr = word.validationError;
+        if (valErr != null) {
+          errors.add('Item #${i + 1} ($english): $valErr');
+          continue;
+        }
+      }
+
+      final cleanEn = english.toLowerCase();
+      final cleanEs = spanish.toLowerCase();
+      if (existingEn.contains(cleanEn) ||
+          (cleanEs.isNotEmpty && existingEs.contains(cleanEs))) {
+        skippedDuplicates.add('$english${spanish.isEmpty ? '' : ' ($spanish)'}');
+        continue;
+      }
+
+      existingEn.add(cleanEn);
+      if (cleanEs.isNotEmpty) existingEs.add(cleanEs);
+      validWords.add(word);
+    }
+
+    return JsonWordImportPreview(
+      validWords: validWords,
+      skippedDuplicates: skippedDuplicates,
+      errors: errors,
+    );
+  }
+
+  ({List<dynamic>? words, String? error}) _extractRawWordList(
+    dynamic decoded, {
+    required String topicId,
+  }) {
+    if (decoded is List) {
+      return (words: decoded, error: null);
+    }
+    if (decoded is Map) {
+      if (decoded['words'] is List) {
+        return (words: decoded['words'] as List, error: null);
+      }
+      if (decoded['topics'] is List) {
+        final topics = decoded['topics'] as List;
+        final matched = topics.whereType<Map>().where((t) => t['id'] == topicId);
+        if (matched.isNotEmpty && matched.first['words'] is List) {
+          return (words: matched.first['words'] as List, error: null);
+        }
+        if (topics.length == 1 &&
+            topics.first is Map &&
+            (topics.first as Map)['words'] is List) {
+          return (words: (topics.first as Map)['words'] as List, error: null);
+        }
+        return (
+          words: null,
+          error:
+              'JSON has a "topics" bundle without a matching "$topicId" entry. Paste a word array `[...]` or matching topic object.',
+        );
+      }
+    }
+    return (
+      words: null,
+      error:
+          'Expected a JSON array `[...]` of words or an object with `"words": [...]`.',
+    );
+  }
+
+  /// Translates any JSON word entries missing Spanish text using DeepL and
+  /// returns formatted JSON ready for staff review before saving.
+  Future<({bool success, String formattedJson, String message})>
+      translateMissingJsonWordsWithDeepL({
+    required String topicId,
+    required String rawJson,
+  }) async {
+    if (!isApprovedStaffOrAdmin) {
+      return (
+        success: false,
+        formattedJson: rawJson,
+        message: 'Approved staff access is required.',
+      );
+    }
+    recordActivity();
+
+    dynamic decoded;
+    try {
+      decoded = jsonDecode(rawJson.trim());
+    } catch (e) {
+      return (
+        success: false,
+        formattedJson: rawJson,
+        message: 'Invalid JSON syntax: $e',
+      );
+    }
+
+    final extracted = _extractRawWordList(decoded, topicId: topicId);
+    if (extracted.error != null) {
+      return (success: false, formattedJson: rawJson, message: extracted.error!);
+    }
+
+    final rawWords = extracted.words!;
+    final updatedList = <Map<String, dynamic>>[];
+    int translatedCount = 0;
+
+    try {
+      for (final item in rawWords) {
+        if (item is! Map) continue;
+        final copy = Map<String, dynamic>.from(item.cast<String, dynamic>());
+        final en = (copy['english'] as String? ?? '').trim();
+        final exEn = (copy['exampleEnglish'] as String? ?? '').trim();
+        final es = (copy['spanish'] as String? ?? '').trim();
+        final exEs = (copy['exampleSpanish'] as String? ?? '').trim();
+        final verified = (copy['deeplVerified'] as bool?) ?? false;
+
+        if (en.isNotEmpty && (!verified || es.isEmpty || (exEn.isNotEmpty && exEs.isEmpty))) {
+          final res = await _deepl.translateWordAndExample(
+            englishWord: en,
+            exampleEnglish: exEn,
+            sourceLang: 'EN',
+            targetLang: 'ES',
+            endpointOverride: _deeplEndpoint,
+            apiKeyOverride: _deeplApiKeyOverride,
+          );
+          if (es.isEmpty) copy['spanish'] = res.spanishWord;
+          if (exEs.isEmpty && res.exampleSpanish.isNotEmpty) {
+            copy['exampleSpanish'] = res.exampleSpanish;
+          }
+          copy['deeplVerified'] = true;
+          translatedCount++;
+        }
+        updatedList.add(copy);
+      }
+    } on DeepLException catch (e) {
+      return (success: false, formattedJson: rawJson, message: e.message);
+    } catch (e) {
+      return (
+        success: false,
+        formattedJson: rawJson,
+        message: 'DeepL batch translation failed: $e',
+      );
+    }
+
+    const encoder = JsonEncoder.withIndent('  ');
+    if (translatedCount > 0) {
+      await _log(
+        action: 'DEEPL_BATCH_TRANSLATED',
+        details: 'Translated $translatedCount JSON entries via DeepL for $topicId.',
+      );
+    }
+    return (
+      success: true,
+      formattedJson: encoder.convert(updatedList),
+      message: translatedCount > 0
+          ? 'Translated & verified $translatedCount word(s) with DeepL.'
+          : 'All JSON entries already have Spanish translations.',
+    );
+  }
+
+  /// Validates and imports bulk JSON word entries into [topicId].
+  Future<AdminActionResult> importWordsJsonToTopic({
+    required String topicId,
+    required String rawJson,
+    bool approveAll = false,
+  }) async {
+    if (!isApprovedStaffOrAdmin) {
+      return const AdminActionResult(
+        success: false,
+        message: 'Only approved staff or admins can import words.',
+      );
+    }
+    recordActivity();
+
+    final preview = previewWordsJsonImport(
+      topicId: topicId,
+      rawJson: rawJson,
+      approveAll: approveAll,
+    );
+    if (preview.parseError != null) {
+      return AdminActionResult(success: false, message: preview.parseError!);
+    }
+    if (preview.errors.isNotEmpty) {
+      return AdminActionResult(
+        success: false,
+        message: 'Fix ${preview.errors.length} issue(s) first: ${preview.errors.first}',
+      );
+    }
+    if (preview.validWords.isEmpty) {
+      final dupeNote = preview.skippedDuplicates.isNotEmpty
+          ? 'All entries were duplicates (${preview.skippedDuplicates.join(', ')}).'
+          : 'No valid new words found to import.';
+      return AdminActionResult(success: false, message: dupeNote);
+    }
+
+    final topic = _topics.where((t) => t.id == topicId).first;
+    final actor = _currentStaff!.email;
+    final importedWords = preview.validWords
+        .map(
+          (w) => w.copyWith(
+            createdBy: actor,
+            approvedBy: approveAll ? actor : null,
+          ),
+        )
+        .toList();
+
+    final nextWords = [...topic.words, ...importedWords];
+    final shouldBumpVersion = topic.isPublished && approveAll;
+    final updatedTopic = topic.copyWith(
+      words: nextWords,
+      version: shouldBumpVersion ? topic.version + 1 : topic.version,
+      updatedAt: DateTime.now().toUtc(),
+      updatedBy: actor,
+    );
+
+    await _backend.upsertTopic(updatedTopic);
+    await _log(
+      action: 'WORDS_JSON_IMPORTED',
+      details:
+          '${topic.label}: imported ${importedWords.length} word(s) as ${approveAll ? 'approved' : 'draft'} (${preview.skippedDuplicates.length} duplicate(s) skipped).',
+    );
+
+    final skippedMsg = preview.skippedDuplicates.isEmpty
+        ? ''
+        : ' (${preview.skippedDuplicates.length} duplicate skipped)';
+    return AdminActionResult(
+      success: true,
+      message: shouldBumpVersion
+          ? 'Imported ${importedWords.length} approved word(s) and pushed live v${updatedTopic.version}$skippedMsg.'
+          : 'Imported ${importedWords.length} ${approveAll ? 'approved ' : 'draft '}word(s) into ${topic.label}$skippedMsg.',
+    );
   }
 
   Future<void> _log({
